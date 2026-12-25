@@ -192,8 +192,8 @@ jobs:
           test "$("$plist" -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.winrootma.skyride
           test "$("$plist" -c 'Print :CFBundleIdentifier' "$ext/Info.plist")" = com.winrootma.skyride.ShareExtension
           test "$("$plist" -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
-          xcrun lipo -verify_arch arm64 "$app/$("$plist" -c 'Print :CFBundleExecutable' "$app/Info.plist")"
-          xcrun lipo -verify_arch arm64 "$ext/$("$plist" -c 'Print :CFBundleExecutable' "$ext/Info.plist")"
+          xcrun lipo "$app/$("$plist" -c 'Print :CFBundleExecutable' "$app/Info.plist")" -verify_arch arm64
+          xcrun lipo "$ext/$("$plist" -c 'Print :CFBundleExecutable' "$ext/Info.plist")" -verify_arch arm64
           mkdir -p ../dist/ios "$RUNNER_TEMP/ipa/Payload"
           ditto "$app" "$RUNNER_TEMP/ipa/Payload/$(basename "$app")"
           (cd "$RUNNER_TEMP/ipa" && /usr/bin/zip -qr -y "$GITHUB_WORKSPACE/dist/ios/Skyride-iPhone-UNSIGNED.ipa" Payload)
