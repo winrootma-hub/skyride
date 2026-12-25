@@ -7,6 +7,11 @@ run-name: Skyride Mobile alpha • manual build
         description: SHA-256 of the vetted Skyride-Mobile-source.zip from this release
         required: true
         type: string
+      ios_only:
+        description: Build iPhone only (Android already verified)
+        required: false
+        type: boolean
+        default: false
 
 # No write token, secrets, fork/PR builds, signing, or publication.
 permissions: {}
@@ -20,9 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {label: Android ARM64 test APK, platform: android, runner: ubuntu-24.04}
-          - {label: iPhone ARM64 unsigned IPA, platform: ios, runner: macos-26}
+        include: ${{ fromJSON(inputs.ios_only && '[{"label":"iPhone ARM64 unsigned IPA","platform":"ios","runner":"macos-26"}]' || '[{"label":"Android ARM64 test APK","platform":"android","runner":"ubuntu-24.04"},{"label":"iPhone ARM64 unsigned IPA","platform":"ios","runner":"macos-26"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     env:
@@ -143,7 +146,10 @@ jobs:
           manifest="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/kolibri-$version/rust/Cargo.toml"
           test -f "$manifest"
           cargo generate-lockfile --manifest-path "$manifest"
+          cargo update --manifest-path "$manifest" -p tokio --precise 1.54.2
           cargo update --manifest-path "$manifest" -p mio --precise 1.2.4
+          cargo update --manifest-path "$manifest" -p socket2 --precise 0.6.5
+          cargo update --manifest-path "$manifest" -p getrandom@0.4.4 --precise 0.4.3
           cargo update --manifest-path "$manifest" -p libc --precise 0.2.189
 
       - name: Build ARM64 Android alpha and verify its package/signature
