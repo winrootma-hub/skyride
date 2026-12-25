@@ -16,7 +16,7 @@ run-name: Skyride Mobile alpha • manual build
 # No write token, secrets, fork/PR builds, signing, or publication.
 permissions: {}
 concurrency:
-  group: skyride-mobile-alpha
+  group: skyride-mobile-v1-2-alpha
   cancel-in-progress: false
 
 jobs:
@@ -32,7 +32,7 @@ jobs:
       CI: 'true'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       COCOAPODS_DISABLE_STATS: 'true'
-      SOURCE_URL: https://github.com/winrootma-hub/skyride/releases/download/v1.1.0-mobile-alpha.1/Skyride-Mobile-source.zip
+      SOURCE_URL: https://github.com/winrootma-hub/skyride/releases/download/v1.2.0-alpha.1-source/Skyride-Mobile-source.zip
       FLUTTER_REF: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
     defaults:
       run:
