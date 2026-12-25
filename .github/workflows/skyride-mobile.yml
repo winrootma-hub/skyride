@@ -151,7 +151,9 @@ jobs:
         working-directory: Skyride-Mobile
         run: |
           set -euo pipefail
-          flutter build apk --release --no-pub --flavor store --target-platform android-arm64 --dart-define=is_appstore_build=true
+          cp pubspec.lock "$RUNNER_TEMP/verified-pubspec.lock"
+          flutter build apk --release --flavor store --target-platform android-arm64 --dart-define=is_appstore_build=true
+          cmp pubspec.lock "$RUNNER_TEMP/verified-pubspec.lock"
           apk=build/app/outputs/flutter-apk/app-store-release.apk
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify --verbose --print-certs "$apk"
@@ -171,7 +173,9 @@ jobs:
           KOMET_APPSTORE_BUILD: 'true'
         run: |
           set -euo pipefail
-          flutter build ios --release --no-pub --no-codesign --dart-define=is_appstore_build=true
+          cp pubspec.lock "$RUNNER_TEMP/verified-pubspec.lock"
+          flutter build ios --release --no-codesign --dart-define=is_appstore_build=true
+          cmp pubspec.lock "$RUNNER_TEMP/verified-pubspec.lock"
           shopt -s nullglob
           apps=(build/ios/iphoneos/*.app)
           test "${#apps[@]}" = 1
