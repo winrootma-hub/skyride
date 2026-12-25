@@ -1,0 +1,198 @@
+name: Skyride Mobile • Android + iPhone
+run-name: Skyride Mobile alpha • manual build
+'on':
+  workflow_dispatch:
+    inputs:
+      source_sha256:
+        description: SHA-256 of the vetted Skyride-Mobile-source.zip from this release
+        required: true
+        type: string
+
+# No write token, secrets, fork/PR builds, signing, or publication.
+permissions: {}
+concurrency:
+  group: skyride-mobile-alpha
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: Android ARM64 test APK, platform: android, runner: ubuntu-24.04}
+          - {label: iPhone ARM64 unsigned IPA, platform: ios, runner: macos-26}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    env:
+      CI: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      COCOAPODS_DISABLE_STATS: 'true'
+      SOURCE_URL: https://github.com/winrootma-hub/skyride/releases/download/v1.1.0-mobile-alpha.1/Skyride-Mobile-source.zip
+      FLUTTER_REF: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch and verify the one reviewed source archive
+        env:
+          EXPECTED: ${{ inputs.source_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "Expected a SHA-256 digest."; exit 1; }
+          archive="$RUNNER_TEMP/skyride-source.zip"
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-time 180 --max-filesize 536870912 "$SOURCE_URL" -o "$archive"
+          python3 - "$archive" <<'PY'
+          import hashlib, os, re, shutil, stat, sys, unicodedata, zipfile
+          from pathlib import Path
+          archive = Path(sys.argv[1])
+          with archive.open('rb') as f:
+              actual = hashlib.file_digest(f, 'sha256').hexdigest() if hasattr(hashlib, 'file_digest') else None
+          if actual is None:
+              h = hashlib.sha256()
+              with archive.open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b''): h.update(chunk)
+              actual = h.hexdigest()
+          assert actual == os.environ['EXPECTED'].lower(), 'Source checksum mismatch'
+          target = Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          seen = set()
+          with zipfile.ZipFile(archive) as z:
+              members = z.infolist()
+              assert 1 <= len(members) <= 20000 and sum(m.file_size for m in members) <= 1024**3, 'Unexpected archive size'
+              for m in members:
+                  name = m.filename.rstrip('/')
+                  parts = name.split('/')
+                  assert parts[0] == 'Skyride-Mobile' and all(v not in ('', '.', '..') for v in parts)
+                  assert not re.search(r'[\\:\x00-\x1f]', name), 'Invalid ZIP path'
+                  key = unicodedata.normalize('NFC', name).casefold()
+                  assert key not in seen, 'Duplicate ZIP path'
+                  seen.add(key)
+                  assert stat.S_IFMT(m.external_attr >> 16) in (0, stat.S_IFREG, stat.S_IFDIR), 'Special or linked entry refused'
+                  dest = target.joinpath(*parts)
+                  if m.is_dir():
+                      dest.mkdir(exist_ok=True, parents=True)
+                  else:
+                      dest.parent.mkdir(exist_ok=True, parents=True)
+                      with z.open(m) as inp, dest.open('xb') as out: shutil.copyfileobj(inp, out)
+          root = target/'Skyride-Mobile'
+          for rel in ('pubspec.yaml', 'pubspec.lock', 'android/app/build.gradle.kts', 'ios/Podfile', 'ios/Runner.xcodeproj/project.pbxproj', 'native/crypto-core/CMakeLists.txt', 'native/crypto-core/third_party/monocypher/monocypher.c', 'native/komet_tlottie/rust/Cargo.lock'):
+              assert (root/rel).is_file(), 'Missing source: '+rel
+          # Windows-created source zips can lose script modes and carry CRLFs.
+          for p in list(root.rglob('*.sh')) + [root/'android/gradlew']:
+              if p.is_file():
+                  b = p.read_bytes()
+                  if b'\r\n' in b: p.write_bytes(b.replace(b'\r\n', b'\n'))
+                  p.chmod(0o755)
+          print('Verified source SHA-256:', actual)
+          PY
+
+      - name: Install official Flutter SDK at the reviewed revision
+        run: |
+          set -euo pipefail
+          git -c advice.detachedHead=false clone --quiet --single-branch --depth=1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_REF"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+
+      - name: Android toolchain
+        if: matrix.platform == 'android'
+        run: |
+          set -euo pipefail
+          java_home="${JAVA_HOME_17_X64:?Standard runner must provide JDK 17}"
+          echo "JAVA_HOME=$java_home" >> "$GITHUB_ENV"
+          echo "$java_home/bin" >> "$GITHUB_PATH"
+          export JAVA_HOME="$java_home" PATH="$java_home/bin:$PATH"
+          flutter config --jdk-dir "$JAVA_HOME"
+          rustup target add aarch64-linux-android
+          sd="${ANDROID_HOME:?Standard runner must provide Android SDK}"
+          mgr="$sd/cmdline-tools/latest/bin/sdkmanager"
+          # The hosted Android image has the SDK licenses preconfigured.
+          # Do not accept new agreements on behalf of the maintainer.
+          "$mgr" --install 'platforms;android-35' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1' </dev/null
+          test -d "$sd/ndk/28.2.13676358"
+          test -x "$sd/build-tools/36.0.0/apksigner"
+          flutter precache --android
+      - name: iOS toolchain
+        if: matrix.platform == 'ios'
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          pod --version
+          rustup target add aarch64-apple-ios
+          flutter config --no-enable-swift-package-manager
+          flutter precache --ios
+
+      - name: Resolve the locked Flutter dependencies and regenerate localizations
+        working-directory: Skyride-Mobile
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+      - name: Check native manifest contracts offline (no account)
+        working-directory: Skyride-Mobile
+        run: python3 test/mobile_package_contract_test.py
+      - name: Compatibility lock for the iOS kolibri 0.1.7 Rust wrapper
+        if: matrix.platform == 'ios'
+        working-directory: Skyride-Mobile
+        run: |
+          set -euo pipefail
+          version="$(awk '/^  kolibri:$/ {readnext=1} readnext && /^    version:/ {gsub(/"/,"",$2); print $2; exit}' pubspec.lock)"
+          test "$version" = "0.1.7" || { echo "Review iOS native lock after a kolibri upgrade"; exit 1; }
+          manifest="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/kolibri-$version/rust/Cargo.toml"
+          test -f "$manifest"
+          cargo generate-lockfile --manifest-path "$manifest"
+          cargo update --manifest-path "$manifest" -p mio --precise 1.2.4
+          cargo update --manifest-path "$manifest" -p libc --precise 0.2.189
+
+      - name: Build ARM64 Android alpha and verify its package/signature
+        if: matrix.platform == 'android'
+        working-directory: Skyride-Mobile
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub --flavor store --target-platform android-arm64 --dart-define=is_appstore_build=true
+          apk=build/app/outputs/flutter-apk/app-store-release.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -q "^package: name='com.winrootma.skyride'" "$RUNNER_TEMP/badging.txt"
+          unzip -Z -1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+          grep -qx 'lib/arm64-v8a/libflutter.so' "$RUNNER_TEMP/apk-entries.txt"
+          grep -qx 'lib/arm64-v8a/libapp.so' "$RUNNER_TEMP/apk-entries.txt"
+          mkdir -p ../dist/android
+          cp "$apk" ../dist/android/Skyride-Android-arm64-alpha.apk
+          (cd ../dist/android && shasum -a 256 Skyride-Android-arm64-alpha.apk > SHA256.txt)
+
+      - name: Build the iPhone app and package an explicitly unsigned IPA
+        if: matrix.platform == 'ios'
+        working-directory: Skyride-Mobile
+        env:
+          KOMET_APPSTORE_BUILD: 'true'
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-pub --no-codesign --dart-define=is_appstore_build=true
+          shopt -s nullglob
+          apps=(build/ios/iphoneos/*.app)
+          test "${#apps[@]}" = 1
+          app="${apps[0]}"
+          ext="$app/PlugIns/ShareExtension.appex"
+          /usr/bin/plutil -lint "$app/Info.plist" "$ext/Info.plist"
+          plist=/usr/libexec/PlistBuddy
+          test "$("$plist" -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.winrootma.skyride
+          test "$("$plist" -c 'Print :CFBundleIdentifier' "$ext/Info.plist")" = com.winrootma.skyride.ShareExtension
+          test "$("$plist" -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
+          xcrun lipo -verify_arch arm64 "$app/$("$plist" -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+          xcrun lipo -verify_arch arm64 "$ext/$("$plist" -c 'Print :CFBundleExecutable' "$ext/Info.plist")"
+          mkdir -p ../dist/ios "$RUNNER_TEMP/ipa/Payload"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/$(basename "$app")"
+          (cd "$RUNNER_TEMP/ipa" && /usr/bin/zip -qr -y "$GITHUB_WORKSPACE/dist/ios/Skyride-iPhone-UNSIGNED.ipa" Payload)
+          (cd ../dist/ios && unzip -tq Skyride-iPhone-UNSIGNED.ipa && shasum -a 256 Skyride-iPhone-UNSIGNED.ipa > SHA256.txt)
+      - name: Save this job's package and checksum (no GitHub Release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Skyride-${{ matrix.platform }}-alpha-${{ github.run_number }}
+          path: dist/${{ matrix.platform }}/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
